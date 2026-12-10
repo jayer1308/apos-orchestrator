@@ -123,14 +123,20 @@ function defaultExecutor(projectPath: string): CliExecutor {
     });
 }
 
-/** Run one read-only CLI call; reject with the call's name on failure. */
+/**
+ * Run one read-only CLI call; reject with the call's name on failure.
+ * Exit 3 is APOS's "needs a Human / unverifiable" signal, not a read
+ * failure: beta.2 `inbox --json` exits 3 while still printing valid
+ * JSON when an item awaits approval. Accept exit 3 with non-empty
+ * stdout (the parsers still validate the shape); other codes throw.
+ */
 async function runRead(
   executor: CliExecutor,
   name: string,
   args: readonly string[],
 ): Promise<string> {
   const result = await executor(args);
-  if (result.exitCode !== 0) {
+  if (result.exitCode !== 0 && !(result.exitCode === 3 && result.stdout.trim() !== "")) {
     throw new Error(
       `${name}: APOS CLI exited with code ${result.exitCode}: ${result.stderr.trim()}`,
     );

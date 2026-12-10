@@ -48,6 +48,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { driveStatePath, loadDriveState, saveDriveState } from "./drive-state.js";
+import { assertDriverAllowed, orchestratorHome } from "./handover.js";
+import { runHandoverCli } from "./handover-cli.js";
 import {
   applyHandover,
   applyHandoverForPackage,
@@ -71,6 +73,8 @@ export interface RunLiveOptions {
   executor?: CliExecutor;
   /** Print sink; defaults to console.log. */
   print?: (line: string) => void;
+  /** Drive-state home override (tests/lab); defaults to $APOS_ORCHESTRATOR_HOME or $HOME. */
+  homeDir?: string;
 }
 
 export interface RunLiveResult {
@@ -86,11 +90,13 @@ function parseArgv(argv: readonly string[]): {
   repo: string;
   goalId: string;
   drive: boolean;
+  driver: string | undefined;
   handovers: ParsedHandover[];
 } {
   let repo: string | undefined;
   let goalId: string | undefined;
   let drive = false;
+  let driver: string | undefined;
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--repo" && i + 1 < argv.length) {
       repo = argv[i + 1];
@@ -100,14 +106,17 @@ function parseArgv(argv: readonly string[]): {
       i += 1;
     } else if (argv[i] === "--drive") {
       drive = true;
+    } else if (argv[i] === "--as" && i + 1 < argv.length) {
+      driver = argv[i + 1];
+      i += 1;
     }
   }
   if (repo === undefined || goalId === undefined) {
     throw new Error(
-      "usage: npm run live -- --repo <project> --goal <id> [--drive] [--handover <sha>]",
+      "usage: npm run live -- --repo <project> --goal <id> [--drive] [--as <worker>] [--handover <sha>]",
     );
   }
-  return { repo, goalId, drive, handovers: parseHandoverArgs(argv) };
+  return { repo, goalId, drive, driver, handovers: parseHandoverArgs(argv) };
 }
 
 /** One `--handover` value, parsed per package (GOAL-004, WP-DRIVE). */
@@ -216,7 +225,14 @@ export async function runLive(
   options?: RunLiveOptions,
 ): Promise<RunLiveResult> {
   const print = options?.print ?? console.log;
-  const { repo, goalId, drive, handovers } = parseArgv(argv);
+  const { repo, goalId, drive, driver, handovers } = parseArgv(argv);
+  const homeDir = orchestratorHome(options?.homeDir);
+  if (drive) {
+    // Handover lock first (GOAL-005, R-2): after an accepted
+    // person-to-person handover only the recipient may drive; refuse
+    // the old driver before reading or writing anything.
+    assertDriverAllowed(repo, goalId, driver, homeDir);
+  }
   const rawState = await readGoalState(repo, goalId, options?.executor);
   if (!drive) {
     const step = nextStep(rawState);
@@ -227,9 +243,13 @@ export async function runLive(
     return { goalId, state: rawState, step, stoppedAtHumanGate };
   }
 
-  // --- Drive mode: load the saved run state for this project + goal.
-  const runState = loadDriveState(repo, goalId) ?? createRunState();
-  print(`drive: state file ${driveStatePath(repo, goalId)}`);
+  // --- Drive mode (lock already checked above; no accepted handover
+  // = behaviour unchanged).
+  if (driver !== undefined) {
+    print(`drive: driver ${driver}`);
+  }
+  const runState = loadDriveState(repo, goalId, homeDir) ?? createRunState();
+  print(`drive: state file ${driveStatePath(repo, goalId, homeDir)}`);
 
   // baseCommit for handover verification: the committed execution.md
   // of the target project wins; the saved state is the fallback. When
@@ -331,7 +351,7 @@ export async function runLive(
   print(`goal: ${goalId} (status: ${state.status})`);
   printAttemptsMax(print, state);
   printStep(print, step, stoppedAtHumanGate);
-  saveDriveState(repo, goalId, runState);
+  saveDriveState(repo, goalId, runState, homeDir);
   return { goalId, state, step, stoppedAtHumanGate };
 }
 
@@ -462,9 +482,18 @@ function printStep(
   }
 }
 
-/** CLI entry for `npm run live` (see src/dry-run.ts for the pattern). */
+/**
+ * CLI entry for `npm run live` (see src/dry-run.ts for the pattern).
+ * `handover create|accept|show ...` (GOAL-005) dispatches to the
+ * person-to-person handover CLI; anything else is the live runner.
+ */
 export async function main(): Promise<void> {
-  const result = await runLive(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === "handover") {
+    await runHandoverCli(argv.slice(1));
+    return;
+  }
+  const result = await runLive(argv);
   if (result.stoppedAtHumanGate) {
     console.log("live: stopped at human gate");
   } else {
