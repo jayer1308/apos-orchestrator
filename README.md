@@ -21,3 +21,12 @@ Ba phần:
    ORCHESTRATOR.md).
 
 Phát triển qua chính APOS (xem `brief.md` và Goal trong `.apos/`).
+
+Bàn giao gói việc dở dang giữa các worker thuộc orchestration (APOS
+không có cơ chế này, Kaiser1308/APOS#189):
+`npm run live -- handover create --repo <p> --goal <id> --package <wp> --from <w1> --to <w2> --note <file>`,
+`handover show <id>`, `handover accept <id> --as <w2>` — ghi bản ghi
+chuyển giao kèm ghi chú done/remaining/pitfalls, verify sha + trạng
+thái APOS, khóa driver cũ sau accept. Khác với `--handover <sha>`
+(bàn giao commit để nộp gate). Chi tiết: ORCHESTRATOR.md, mục
+"Handover người → người (GOAL-005)".

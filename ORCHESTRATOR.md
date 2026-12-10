@@ -275,6 +275,67 @@ green sau fix ở WP-A (`multi-wp-red-then-green`); hai package phát
 triển trên hai branch riêng từ plan base, integration commit là merge
 commit chứa commit green của cả hai package.
 
+### Handover người → người (GOAL-005)
+
+Bàn giao gói việc dở dang từ worker này sang worker khác thuộc về
+**orchestration**, không thuộc APOS: APOS là lớp kiểm chứng và cố tình
+không có cơ chế bàn giao (Kaiser1308/APOS#189 — trạng thái goal/package
+đọc được là bề mặt để orchestration xây lên, APOS không ghi nhận chuyển
+giao). Bằng chứng gốc: FactoryMesh can thiệp 5 — worker2 tiếp quản được
+chỉ từ trạng thái APOS tới gate xanh, nhưng không có bản ghi chuyển
+giao, không ghi chú done/remaining/pitfalls, không điểm bắt đầu chính
+thức. Ba lệnh sau lấp đúng khoảng đó:
+
+```bash
+npm run live -- handover create --repo <project> --goal <id> --package <wp> \
+  --from <worker1> --to <worker2> --note <file> [--base <sha>] [--delivery <sha>]
+npm run live -- handover show <id>
+npm run live -- handover accept <id> --as <worker2>
+```
+
+- **`handover create`** ghi bản ghi bàn giao: from/to/thời điểm,
+  goal/package, base commit (mặc định từ `execution.md` của goal) +
+  delivery commit (mặc định HEAD) — cả hai được **verify bằng git
+  trước khi ghi bất cứ thứ gì**; sha không tồn tại thì từ chối rõ ràng
+  và không ghi bản ghi. Ghi chú done/remaining/pitfalls đọc nguyên văn
+  từ file `--note`. Kèm hash trạng thái APOS lúc bàn giao (mục của goal
+  trong `apos plan --json` + `apos package list <goal>`, đã chuẩn hoá
+  để trạng thái không đổi thì hash bằng nhau). Bản ghi lưu JSON
+  **append-only** tại
+  `$HOME/.apos-orchestrator/drive-state/<sha256(đường dẫn repo)>-<goal>.handovers.jsonl`
+  — ngoài repo, cạnh drive-state, sống qua gate worktree sạch.
+  `APOS_ORCHESTRATOR_HOME` đổi thư mục home này (test/lab).
+- **`handover show <id>`** in đầy đủ bản ghi + ghi chú, chỉ đọc —
+  worker mới bắt đầu từ `show` + trạng thái APOS, không cần brief gốc.
+- **`handover accept <id> --as <worker>`** chỉ đúng người nhận, một lần
+  duy nhất. Accept verify lại: delivery commit còn tồn tại và branch
+  lúc create chưa bị dời (sha lệch), hash trạng thái APOS chưa đổi.
+  Mọi ca lệch — accept lại, sai người nhận, sha đã lệch, trạng thái
+  APOS đã đổi — đều **từ chối tường minh với lý do đọc được**, không
+  im lặng. Accept ghi thêm một sự kiện vào file append-only (không sửa
+  dòng cũ) và đó cũng là **khóa driver** của goal: từ lúc accept, chế
+  độ drive (`--drive --as <worker>`) chỉ nhận người nhận; danh tính
+  driver cũ, danh tính khác, hay thiếu `--as` đều bị từ chối rõ ràng
+  thay vì ghi đè drive-state của nhau (wart hai driver cùng goal).
+  Chưa có handover nào được accept thì drive mode giữ nguyên hành vi
+  cũ, không cần `--as`.
+
+Phân biệt với **`--handover <sha>`** sẵn có của chế độ drive: cờ đó bàn
+giao một **commit** cho bước nộp gate (`package-submit`), còn
+`handover create/accept/show` bàn giao một **gói việc dở dang** từ
+người sang người. Hai cơ chế độc lập, dùng cùng lúc được: worker2
+accept xong vẫn dùng `--handover <sha>` khi nộp commit của mình.
+Orchestrator chỉ ghi và khóa — ai nhận là quyết định của người điều
+phối, không phân công/lịch trình tự động, và không đòi APOS ghi nhận
+chuyển giao.
+
+**Live test handover lab** — `npm run test:live` dựng thêm kịch bản
+`handover-lab` lặp lại can thiệp 5 với APOS thật: worker1 làm nửa
+package rồi commit, `handover create` kèm ghi chú; worker2 chỉ đọc
+`handover show` + trạng thái APOS (không đọc brief), accept, làm nốt
+tới gate xanh và goal mẫu được đóng; kèm ca sai người nhận, accept
+hai lần và driver cũ bị từ chối sau accept.
+
 ### Gate đỏ và số lần thử
 
 Khi `package submit` trả về exit 1 (gate đỏ), vòng lặp quay lại bước

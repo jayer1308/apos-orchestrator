@@ -32,6 +32,18 @@
 // gate + complete are the two halves of executing that one printed
 // step), and the Goal verifies.
 //
+// Handover lab (GOAL-005 AC-4, CHK-4): repeats FactoryMesh
+// intervention 5 with real APOS — worker1 does half the package and
+// commits, `handover create` records the transfer with a
+// done/remaining/pitfalls note, worker2 starts ONLY from
+// `handover show` + APOS state (never the brief), accepts, finishes
+// the package to a green gate and the fixture Goal is closed (pty
+// provisioning, same throwaway-fixture rationale as approve/select).
+// The old driver identity is refused by drive mode after accept, and
+// wrong-recipient / double-accept refusals are exercised on the way.
+// Handover records + drive-state for the lab live under an isolated
+// APOS_ORCHESTRATOR_HOME inside the temp dir.
+//
 // Self-contained on purpose: each gate check runs in a fresh worktree
 // (APOS #70), so this entry must not depend on any repo outside the temp
 // dir it builds — only the APOS CLI (resolved like the state reader
@@ -101,6 +113,8 @@ export interface LiveTestResult {
   scenarios: LiveScenarioResult[];
   /** The Multi-WP scenarios (GOAL-004 AC-4), in order. */
   multiWpScenarios: LiveScenarioResult[];
+  /** The person-to-person handover lab (GOAL-005 AC-4). */
+  handoverScenario: LiveScenarioResult;
 }
 
 const SAMPLE_PACKAGE_JSON = `{
@@ -391,15 +405,21 @@ function runCommand(
   command: string,
   args: readonly string[],
   cwd: string,
+  env?: Record<string, string>,
 ): Promise<RunOutput> {
   return new Promise((resolvePromise) => {
-    execFile(command, [...args], { cwd, encoding: "utf-8" }, (error, stdout, stderr) => {
+    execFile(
+      command,
+      [...args],
+      { cwd, encoding: "utf-8", ...(env === undefined ? {} : { env: { ...process.env, ...env } }) },
+      (error, stdout, stderr) => {
       resolvePromise({
         stdout,
         stderr,
-        exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1,
-      });
-    });
+          exitCode: error === null ? 0 : typeof error.code === "number" ? error.code : 1,
+        });
+      },
+    );
   });
 }
 
@@ -587,13 +607,17 @@ async function drive(
   scenario: string,
   handovers: readonly string[],
   log: (line: string) => void,
+  options?: { as?: string; env?: Record<string, string> },
 ): Promise<DriveStep> {
   const args = ["--repo", projectDir, "--goal", LIVE_GOAL_ID, "--drive"];
+  if (options?.as !== undefined) {
+    args.push("--as", options.as);
+  }
   for (const handover of handovers) {
     args.push("--handover", handover);
   }
   log(`live: drive ${scenario}: node dist/index.js ${args.join(" ")}`);
-  const out = await runCommand("node", [RUNNER, ...args], projectDir);
+  const out = await runCommand("node", [RUNNER, ...args], projectDir, options?.env);
   log(`live: drive ${scenario} output:\n${(out.stdout + out.stderr).trim()}`);
   if (out.exitCode !== 0) {
     throw new Error(
@@ -1087,6 +1111,192 @@ async function runMultiWpScenario(
   return { name, steps, verified, projectDir };
 }
 
+
+/**
+ * Handover lab (GOAL-005 AC-4): FactoryMesh intervention 5 repeated
+ * with real APOS. worker1 drives half the package and commits, then
+ * `handover create` (subprocess CLI) records the transfer with a note.
+ * worker2 never reads brief.md: it starts from `handover show` +
+ * APOS state, accepts (wrong-recipient and double-accept refusals
+ * exercised first/after), the old driver is refused by drive mode,
+ * worker2 finishes the package, the gate goes green and the fixture
+ * Goal is closed via the pty provisioning path.
+ */
+async function runHandoverLabScenario(
+  baseDir: string,
+  cli: string,
+  log: (line: string) => void,
+): Promise<LiveScenarioResult> {
+  const name = "handover-lab";
+  const projectDir = join(baseDir, name, "sample");
+  const labHome = join(baseDir, name, "orchestrator-home");
+  mkdirSync(projectDir, { recursive: true });
+  mkdirSync(labHome, { recursive: true });
+  const env = { APOS_ORCHESTRATOR_HOME: labHome };
+  const steps: string[] = [];
+  log(`live test: scenario ${name} — projectDir=${projectDir}`);
+
+  writeFileSync(join(projectDir, "package.json"), SAMPLE_PACKAGE_JSON);
+  writeFileSync(join(projectDir, "greet.mjs"), SAMPLE_GREET_BASE);
+  writeFileSync(join(projectDir, "test.mjs"), SAMPLE_TEST);
+  writeFileSync(join(projectDir, "brief.md"), SAMPLE_BRIEF);
+  writeFileSync(join(projectDir, "goal.json"), sampleGoalJson());
+  await runOrThrow("git init", "git", ["init", "-q"], projectDir);
+  await runOrThrow("git config", "git", ["config", "user.email", "live-test@example.com"], projectDir);
+  await runOrThrow("git config", "git", ["config", "user.name", "Live Test"], projectDir);
+  await runOrThrow("git add", "git", ["add", "-A"], projectDir);
+  await runOrThrow("git commit", "git", ["commit", "-qm", "base: sample project"], projectDir);
+  const briefSha256 = createHash("sha256").update(SAMPLE_BRIEF).digest("hex");
+  await runApos(cli, projectDir, ["init"]);
+  await runApos(cli, projectDir, ["goal", "create", "--file", "goal.json", "--source", "brief.md"]);
+  const approve = await runAposPty(
+    cli, projectDir,
+    ["goal", "approve", LIVE_GOAL_ID, "--size", "S", "--max-minutes", "60", "--max-attempts", "3"],
+    LIVE_GOAL_ID,
+  );
+  if (approve.exitCode !== 0) {
+    throw new Error(`handover lab: pty approve failed: ${(approve.stdout + approve.stderr).trim().slice(0, 2000)}`);
+  }
+  const select = await runAposPty(cli, projectDir, ["goal", "select", LIVE_GOAL_ID], LIVE_GOAL_ID);
+  if (select.exitCode !== 0) {
+    throw new Error(`handover lab: pty select failed: ${(select.stdout + select.stderr).trim().slice(0, 2000)}`);
+  }
+  const planBase = (await runCommand("git", ["rev-parse", "HEAD"], projectDir)).stdout.trim();
+  writeFileSync(join(projectDir, "execution.json"), sampleExecutionJson(planBase, briefSha256));
+  await runApos(cli, projectDir, ["lead", "propose", "--file", "execution.json"]);
+  await runApos(cli, projectDir, ["lead", "commit", LIVE_GOAL_ID]);
+  steps.push("lead-commit");
+  log(`live: ${name}: goal executing, plan base ${planBase}`);
+
+  // worker1 drives and does HALF the package (comment only, test still red).
+  const first = await drive(projectDir, name, [], log, { as: "worker1", env });
+  steps.push(first.action);
+  if (first.action !== "worker-write-code") {
+    throw new Error(`handover lab: expected worker-write-code, got ${first.action}`);
+  }
+  writeFileSync(
+    join(projectDir, "greet.mjs"),
+    `// worker1: half done, greeting still wrong\n${SAMPLE_GREET_BASE}`,
+  );
+  await runOrThrow("git add", "git", ["add", "-A"], projectDir);
+  await runOrThrow("git commit", "git", ["commit", "-qm", "worker1: half package"], projectDir);
+  const halfCommit = (await runCommand("git", ["rev-parse", "HEAD"], projectDir)).stdout.trim();
+  log(`live: ${name}: worker1 half package at ${halfCommit}`);
+
+  const notePath = join(baseDir, name, "note.md");
+  writeFileSync(
+    notePath,
+    "done: package scaffolded, half commit on branch\n" +
+      "remaining: greet() must return the exact greeting in test.mjs, then submit WP-MAIN\n" +
+      "pitfalls: exact string, no extra whitespace; do not edit test.mjs\n",
+  );
+  const created = await runCommand(
+    "node",
+    [RUNNER, "handover", "create", "--repo", projectDir, "--goal", LIVE_GOAL_ID,
+     "--package", LIVE_PACKAGE_ID, "--from", "worker1", "--to", "worker2",
+     "--note", notePath],
+    projectDir, env,
+  );
+  log(`live: ${name}: handover create output:\n${(created.stdout + created.stderr).trim()}`);
+  const idMatch = /handover created: (HO-\S+)/.exec(created.stdout);
+  if (created.exitCode !== 0 || idMatch?.[1] === undefined) {
+    throw new Error(`handover lab: create failed (exit ${created.exitCode})`);
+  }
+  const handoverId = idMatch[1];
+  steps.push("handover-create");
+
+  // worker2 starts ONLY from handover show + APOS state (no brief.md).
+  const shown = await runCommand("node", [RUNNER, "handover", "show", handoverId], projectDir, env);
+  if (shown.exitCode !== 0 || !shown.stdout.includes("remaining: greet()")) {
+    throw new Error(`handover lab: show did not carry the note: ${(shown.stdout + shown.stderr).trim().slice(0, 1000)}`);
+  }
+  steps.push("handover-show");
+  log(`live: ${name}: worker2 read handover show ${handoverId} (note present, brief not read)`);
+
+  // Negative: wrong recipient refused explicitly.
+  const wrong = await runCommand(
+    "node", [RUNNER, "handover", "accept", handoverId, "--as", "worker3"], projectDir, env,
+  );
+  if (wrong.exitCode === 0 || !/addressed to "worker2"/.test(wrong.stdout + wrong.stderr)) {
+    throw new Error(`handover lab: wrong-recipient accept was not refused explicitly: ${(wrong.stdout + wrong.stderr).trim().slice(0, 1000)}`);
+  }
+  steps.push("handover-accept-wrong-recipient-refused");
+
+  const accepted = await runCommand(
+    "node", [RUNNER, "handover", "accept", handoverId, "--as", "worker2"], projectDir, env,
+  );
+  log(`live: ${name}: handover accept output:\n${(accepted.stdout + accepted.stderr).trim()}`);
+  if (accepted.exitCode !== 0) {
+    throw new Error(`handover lab: accept failed (exit ${accepted.exitCode})`);
+  }
+  steps.push("handover-accept");
+
+  // Negative: double accept refused; old driver refused by drive mode.
+  const again = await runCommand(
+    "node", [RUNNER, "handover", "accept", handoverId, "--as", "worker2"], projectDir, env,
+  );
+  if (again.exitCode === 0 || !/already accepted/.test(again.stdout + again.stderr)) {
+    throw new Error("handover lab: double accept was not refused explicitly");
+  }
+  steps.push("handover-double-accept-refused");
+  const oldDriver = await runCommand(
+    "node",
+    [RUNNER, "--repo", projectDir, "--goal", LIVE_GOAL_ID, "--drive", "--as", "worker1"],
+    projectDir, env,
+  );
+  if (oldDriver.exitCode === 0 || !/locked out/.test(oldDriver.stdout + oldDriver.stderr)) {
+    throw new Error(
+      `handover lab: old driver was not refused after accept: ${(oldDriver.stdout + oldDriver.stderr).trim().slice(0, 1000)}`,
+    );
+  }
+  steps.push("old-driver-refused");
+  log(`live: ${name}: old driver worker1 refused after accept (explicit lock)`);
+
+  // worker2 finishes the package from the note + APOS state.
+  const resume = await drive(projectDir, name, [], log, { as: "worker2", env });
+  steps.push(resume.action);
+  if (resume.action !== "worker-write-code") {
+    throw new Error(`handover lab: expected worker-write-code on resume, got ${resume.action}`);
+  }
+  writeFileSync(join(projectDir, "greet.mjs"), SAMPLE_GREET_FIXED);
+  await runOrThrow("git add", "git", ["add", "-A"], projectDir);
+  await runOrThrow("git commit", "git", ["commit", "-qm", "worker2: finish greet"], projectDir);
+  const finishCommit = (await runCommand("git", ["rev-parse", "HEAD"], projectDir)).stdout.trim();
+  const submitStep = await drive(projectDir, name, [finishCommit], log, { as: "worker2", env });
+  steps.push(submitStep.action);
+  if (submitStep.action !== "package-submit" || submitStep.handoverCommit !== finishCommit) {
+    throw new Error(
+      `handover lab: expected package-submit ${finishCommit}, got ${submitStep.action} ${submitStep.handoverCommit ?? ""}`,
+    );
+  }
+  const gate = await submitPackage(cli, projectDir, LIVE_PACKAGE_ID, finishCommit, log);
+  if (gate !== "green") {
+    throw new Error(`handover lab: gate did not go green (got ${gate})`);
+  }
+  const closeStep = await drive(projectDir, name, [], log, { as: "worker2", env });
+  steps.push(closeStep.action);
+  if (closeStep.action !== "wait-human-close" || closeStep.status !== "verified") {
+    throw new Error(
+      `handover lab: expected verified/wait-human-close, got ${closeStep.status}/${closeStep.action}`,
+    );
+  }
+  // Close the throwaway fixture Goal (pty provisioning, header note).
+  const close = await runAposPty(
+    cli, projectDir, ["outcome", "close", LIVE_GOAL_ID], LIVE_GOAL_ID,
+  );
+  log(`live: ${name}: outcome close output: ${(close.stdout + close.stderr).trim().slice(0, 1000)}`);
+  if (close.exitCode !== 0) {
+    throw new Error(`handover lab: outcome close failed (exit ${close.exitCode})`);
+  }
+  const show = await runApos(cli, projectDir, ["goal", "show", LIVE_GOAL_ID]);
+  if (!/\bclosed\b/.test(show.stdout)) {
+    throw new Error(`handover lab: goal not closed after outcome close: ${show.stdout.slice(0, 500)}`);
+  }
+  steps.push("goal-closed");
+  log(`live test: scenario ${name} ok — handover ${handoverId} accepted, gate green, goal closed`);
+  return { name, steps, verified: true, projectDir };
+}
+
 /**
  * Build the sample APOS projects in `baseDir` and drive two real Goals
  * from `selected` to green ONLY through the drive runner, returning the
@@ -1132,11 +1342,15 @@ export async function runLiveTest(options?: {
   for (const scenario of multiWpScenarios) {
     steps.push(...scenario.steps);
   }
+  // Handover lab (GOAL-005 AC-4): intervention 5 with real APOS.
+  const handoverScenario = await runHandoverLabScenario(baseDir, cli, log);
+  steps.push(...handoverScenario.steps);
   const verified =
     scenarios.every((scenario) => scenario.verified) &&
-    multiWpScenarios.every((scenario) => scenario.verified);
+    multiWpScenarios.every((scenario) => scenario.verified) &&
+    handoverScenario.verified;
   const projectDir = scenarios[0]?.projectDir ?? join(baseDir, "green-first", "sample");
-  log(`live test: ok — ${LIVE_GOAL_ID} verified in both Solo scenarios and both multi-wp scenarios via drive runner`);
+  log(`live test: ok — ${LIVE_GOAL_ID} verified in both Solo scenarios, both multi-wp scenarios and the handover lab via drive runner`);
   return {
     goalId: LIVE_GOAL_ID,
     projectDir,
@@ -1145,6 +1359,7 @@ export async function runLiveTest(options?: {
     log: logLines.join("\n"),
     scenarios,
     multiWpScenarios,
+    handoverScenario,
   };
 }
 
