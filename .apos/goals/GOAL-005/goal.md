@@ -1,6 +1,6 @@
 # GOAL-005 v1: Handover người → người trong apos-orchestrator: create/accept/show ghi bản ghi chuyển giao kèm ghi chú, verify sha + trạng thái APOS, khóa driver cũ sau accept — chứng minh bằng lab lặp lại can thiệp 5 FactoryMesh.
 
-Status: executing
+Status: verified
 
 ```json
 {
