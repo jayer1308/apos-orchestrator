@@ -1,6 +1,6 @@
 # GOAL-BUG-001 v1: resolveAposCli cannot find APOS CLI installed from a release tarball (node_modules layout)
 
-Status: verified
+Status: closed
 
 ```json
 {
