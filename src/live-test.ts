@@ -746,7 +746,7 @@ async function runScenario(
       const out = await runAposPty(
         cli,
         projectDir,
-        ["goal", "approve", LIVE_GOAL_ID, "--size", "S", "--max-minutes", "60", "--max-attempts", "3"],
+        ["goal", "approve", LIVE_GOAL_ID, "--size", "S", "--max-minutes", "60", "--max-attempts", "3", "--no-setup", "--reason", "live-test fixture goal, no setup by design (APOS beta.3 refuses silent no-setup approve)"],
         LIVE_GOAL_ID,
       );
       if (out.exitCode !== 0) {
@@ -916,7 +916,7 @@ async function runMultiWpScenario(
       const out = await runAposPty(
         cli,
         projectDir,
-        ["goal", "approve", LIVE_GOAL_ID, "--size", "S", "--max-minutes", "60", "--max-attempts", "3"],
+        ["goal", "approve", LIVE_GOAL_ID, "--size", "S", "--max-minutes", "60", "--max-attempts", "3", "--no-setup", "--reason", "live-test fixture goal, no setup by design (APOS beta.3 refuses silent no-setup approve)"],
         LIVE_GOAL_ID,
       );
       if (out.exitCode !== 0) {
@@ -1151,7 +1151,7 @@ async function runHandoverLabScenario(
   await runApos(cli, projectDir, ["goal", "create", "--file", "goal.json", "--source", "brief.md"]);
   const approve = await runAposPty(
     cli, projectDir,
-    ["goal", "approve", LIVE_GOAL_ID, "--size", "S", "--max-minutes", "60", "--max-attempts", "3"],
+    ["goal", "approve", LIVE_GOAL_ID, "--size", "S", "--max-minutes", "60", "--max-attempts", "3", "--no-setup", "--reason", "live-test fixture goal, no setup by design (APOS beta.3 refuses silent no-setup approve)"],
     LIVE_GOAL_ID,
   );
   if (approve.exitCode !== 0) {
