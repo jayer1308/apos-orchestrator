@@ -10,13 +10,16 @@
 //
 //   (a) $APOS_CLI when set (returned as-is: an explicit user choice);
 //   (b) sibling ../apos/dist/cli.js relative to this repo;
-//   (c) $HOME/workspace/apos/dist/cli.js (the layout on this machine);
-//   (d) an executable `apos` on PATH that runs under node
+//   (c) $HOME/workspace/apos/dist/cli.js (repo-clone layout);
+//   (d) sibling ../apos/node_modules/apos/dist/cli.js and
+//       $HOME/workspace/apos/node_modules/apos/dist/cli.js
+//       (release-tarball install layout, GOAL-BUG-001);
+//   (e) an executable `apos` on PATH that runs under node
 //       (a .js file, or a script with a node shebang);
-//   (e) otherwise a clear error listing every location tried.
+//   (f) otherwise a clear error listing every location tried.
 //
 // Set APOS_CLI to point at the CLI entry point, e.g.
-// APOS_CLI=~/workspace/apos/dist/cli.js
+// APOS_CLI=~/workspace/apos/node_modules/apos/dist/cli.js
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
@@ -37,10 +40,12 @@ export interface AposCliSearchOptions {
   pathEnv?: string;
 }
 
-/** The two file candidates, in search order (sibling, then $HOME). */
+/** The file candidates, in search order (repo-clone, then tarball). */
 export function aposCliCandidates(options?: AposCliSearchOptions): {
   sibling: string;
   home: string;
+  siblingNodeModules: string;
+  homeNodeModules: string;
 } {
   const moduleDir =
     options?.moduleDir ?? dirname(fileURLToPath(import.meta.url));
@@ -48,6 +53,12 @@ export function aposCliCandidates(options?: AposCliSearchOptions): {
   return {
     sibling: resolve(moduleDir, "..", "..", "apos", "dist", "cli.js"),
     home: resolve(homeDir, "workspace", "apos", "dist", "cli.js"),
+    siblingNodeModules: resolve(
+      moduleDir, "..", "..", "apos", "node_modules", "apos", "dist", "cli.js",
+    ),
+    homeNodeModules: resolve(
+      homeDir, "workspace", "apos", "node_modules", "apos", "dist", "cli.js",
+    ),
   };
 }
 
@@ -107,12 +118,12 @@ export function resolveAposCli(options?: AposCliSearchOptions): string {
   if (fromEnv !== undefined && fromEnv !== "") {
     return fromEnv;
   }
-  const { sibling, home } = aposCliCandidates(options);
-  if (existsSync(sibling)) {
-    return sibling;
-  }
-  if (existsSync(home)) {
-    return home;
+  const { sibling, home, siblingNodeModules, homeNodeModules } =
+    aposCliCandidates(options);
+  for (const candidate of [sibling, home, siblingNodeModules, homeNodeModules]) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
   }
   const onPath = findOnPath(
     options?.pathEnv ?? process.env["PATH"],
@@ -122,8 +133,9 @@ export function resolveAposCli(options?: AposCliSearchOptions): string {
   }
   throw new Error(
     "Could not find the APOS CLI: set APOS_CLI to the CLI entry point " +
-      "(e.g. ~/workspace/apos/dist/cli.js). Tried: " +
-      `${sibling}, ${home}, and an executable \`apos\` on PATH ` +
+      "(e.g. ~/workspace/apos/node_modules/apos/dist/cli.js). Tried: " +
+      `${sibling}, ${home}, ${siblingNodeModules}, ${homeNodeModules}, ` +
+      "and an executable `apos` on PATH " +
       "(none found that runs under node). The APOS CLI must be installed " +
       "on this machine (like git and node) for the state reader and the " +
       "live test to run.",
